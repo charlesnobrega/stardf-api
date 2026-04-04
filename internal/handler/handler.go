@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	gh "github.com/charlesnobrega/stardf-api/internal/github"
 	"github.com/charlesnobrega/stardf-api/internal/livepix"
 	"github.com/charlesnobrega/stardf-api/internal/store"
 )
@@ -18,10 +20,10 @@ import (
 type Handler struct {
 	db            *store.DB
 	livepix       *livepix.Client
+	github        *gh.IssueClient
 	webhookSecret string
-	// simple in-memory rate limiter: IP -> last request time + count
-	rateMu  sync.Mutex
-	rateMap map[string]*rateEntry
+	rateMu        sync.Mutex
+	rateMap       map[string]*rateEntry
 }
 
 type rateEntry struct {
@@ -38,6 +40,7 @@ func New(db *store.DB) *Handler {
 	h := &Handler{
 		db:            db,
 		livepix:       livepix.New(os.Getenv("LIVEPIX_CLIENT_ID"), os.Getenv("LIVEPIX_CLIENT_SECRET")),
+		github:        gh.NewIssueClient(),
 		webhookSecret: os.Getenv("STARDF_WEBHOOK_SECRET"),
 		rateMap:       make(map[string]*rateEntry),
 	}
@@ -228,4 +231,78 @@ func extractAniListID(subscriber string) (int, error) {
 		return 0, fmt.Errorf("invalid anilist id %q", parts[1])
 	}
 	return id, nil
+}
+
+// SourceSuggestion — POST /suggestions
+// Body: { "anilist_id": 113415, "anime_name": "Jujutsu Kaisen", "url": "https://...", "source_name": "AnimeFire" }
+func (h *Handler) SourceSuggestion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.checkRateLimit(r) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+
+	var req struct {
+		AniListID  int    `json:"anilist_id"`
+		AnimeName  string `json:"anime_name"`
+		URL        string `json:"url"`
+		SourceName string `json:"source_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+
+	// Validate URL
+	req.URL = strings.TrimSpace(req.URL)
+	if req.URL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "url is required"})
+		return
+	}
+	parsed, err := url.Parse(req.URL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid url"})
+		return
+	}
+
+	animeName := strings.TrimSpace(req.AnimeName)
+	if animeName == "" {
+		animeName = fmt.Sprintf("AniList #%d", req.AniListID)
+	}
+	sourceName := strings.TrimSpace(req.SourceName)
+	if sourceName == "" {
+		sourceName = parsed.Host
+	}
+
+	// Create GitHub issue
+	title := fmt.Sprintf("[Suggestion] %s — %s", animeName, sourceName)
+	body := fmt.Sprintf("## Sugestão de Fonte\n\n"+
+		"**Anime:** %s\n"+
+		"**AniList ID:** %d\n"+
+		"**Fonte:** %s\n"+
+		"**URL:** %s\n\n"+
+		"---\n"+
+		"*Enviado automaticamente pelo StarDF-Anime*",
+		animeName, req.AniListID, sourceName, req.URL)
+
+	issueURL, err := h.github.CreateIssue(title, body, []string{"source-suggestion"})
+	if err != nil {
+		log.Printf("suggestion: failed to create github issue: %v", err)
+		// Still return success to user — log internally
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"message": "Sugestão recebida. Obrigado pela contribuição!",
+		})
+		return
+	}
+
+	log.Printf("suggestion: issue created for %q (%d): %s", animeName, req.AniListID, issueURL)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"message":  "Sugestão enviada com sucesso!",
+		"issueUrl": issueURL,
+	})
 }
