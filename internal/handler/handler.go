@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +18,10 @@ import (
 	"github.com/charlesnobrega/stardf-api/internal/livepix"
 	"github.com/charlesnobrega/stardf-api/internal/store"
 )
+
+func splitHostPort(addr string) (string, string, error) {
+	return net.SplitHostPort(addr)
+}
 
 type Handler struct {
 	db            *store.DB
@@ -61,9 +67,15 @@ func New(db *store.DB) *Handler {
 }
 
 func (h *Handler) checkRateLimit(r *http.Request) bool {
-	ip := r.RemoteAddr
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		ip = strings.Split(forwarded, ",")[0]
+	// Railway sets X-Real-IP with the actual client IP.
+	// Never trust X-Forwarded-For from the client — it can be spoofed.
+	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
+	if ip == "" {
+		// Fallback for local dev
+		ip = r.RemoteAddr
+		if host, _, err := splitHostPort(ip); err == nil {
+			ip = host
+		}
 	}
 	ip = strings.TrimSpace(ip)
 
@@ -140,17 +152,18 @@ func (h *Handler) LivePixWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate webhook secret if configured
-	if h.webhookSecret != "" {
-		secret := strings.TrimSpace(r.Header.Get("X-Webhook-Secret"))
-		if secret == "" {
-			secret = strings.TrimSpace(r.URL.Query().Get("secret"))
-		}
-		if secret != h.webhookSecret {
-			log.Printf("livepix webhook: invalid secret from %s", r.RemoteAddr)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
+	// Validate webhook secret — fail-closed: if secret not configured, reject all.
+	if h.webhookSecret == "" {
+		log.Printf("livepix webhook: STARDF_WEBHOOK_SECRET not configured, rejecting request")
+		http.Error(w, "webhook not configured", http.StatusServiceUnavailable)
+		return
+	}
+	// Only accept secret from header — never from query string (avoids log leakage).
+	secret := strings.TrimSpace(r.Header.Get("X-Webhook-Secret"))
+	if subtle.ConstantTimeCompare([]byte(secret), []byte(h.webhookSecret)) != 1 {
+		log.Printf("livepix webhook: invalid secret from %s", r.RemoteAddr)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
 
 	var payload struct {
