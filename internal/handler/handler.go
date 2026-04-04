@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charlesnobrega/stardf-api/internal/livepix"
@@ -15,15 +16,65 @@ import (
 )
 
 type Handler struct {
-	db      *store.DB
-	livepix *livepix.Client
+	db            *store.DB
+	livepix       *livepix.Client
+	webhookSecret string
+	// simple in-memory rate limiter: IP -> last request time + count
+	rateMu  sync.Mutex
+	rateMap map[string]*rateEntry
 }
 
+type rateEntry struct {
+	count    int
+	windowAt time.Time
+}
+
+const (
+	rateWindow   = time.Minute
+	rateMaxCalls = 30 // max 30 calls per minute per IP
+)
+
 func New(db *store.DB) *Handler {
-	return &Handler{
-		db:      db,
-		livepix: livepix.New(os.Getenv("LIVEPIX_CLIENT_ID"), os.Getenv("LIVEPIX_CLIENT_SECRET")),
+	h := &Handler{
+		db:            db,
+		livepix:       livepix.New(os.Getenv("LIVEPIX_CLIENT_ID"), os.Getenv("LIVEPIX_CLIENT_SECRET")),
+		webhookSecret: os.Getenv("STARDF_WEBHOOK_SECRET"),
+		rateMap:       make(map[string]*rateEntry),
 	}
+	// Clean up rate map every 5 minutes
+	go func() {
+		for range time.Tick(5 * time.Minute) {
+			h.rateMu.Lock()
+			now := time.Now()
+			for ip, e := range h.rateMap {
+				if now.Sub(e.windowAt) > rateWindow {
+					delete(h.rateMap, ip)
+				}
+			}
+			h.rateMu.Unlock()
+		}
+	}()
+	return h
+}
+
+func (h *Handler) checkRateLimit(r *http.Request) bool {
+	ip := r.RemoteAddr
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		ip = strings.Split(forwarded, ",")[0]
+	}
+	ip = strings.TrimSpace(ip)
+
+	h.rateMu.Lock()
+	defer h.rateMu.Unlock()
+
+	now := time.Now()
+	e, ok := h.rateMap[ip]
+	if !ok || now.Sub(e.windowAt) > rateWindow {
+		h.rateMap[ip] = &rateEntry{count: 1, windowAt: now}
+		return true
+	}
+	e.count++
+	return e.count <= rateMaxCalls
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -43,6 +94,10 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) VIPValidate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.checkRateLimit(r) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
 		return
 	}
 
@@ -80,6 +135,19 @@ func (h *Handler) LivePixWebhook(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
+	}
+
+	// Validate webhook secret if configured
+	if h.webhookSecret != "" {
+		secret := strings.TrimSpace(r.Header.Get("X-Webhook-Secret"))
+		if secret == "" {
+			secret = strings.TrimSpace(r.URL.Query().Get("secret"))
+		}
+		if secret != h.webhookSecret {
+			log.Printf("livepix webhook: invalid secret from %s", r.RemoteAddr)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	var payload struct {

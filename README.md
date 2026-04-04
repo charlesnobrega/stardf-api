@@ -26,6 +26,7 @@ LIVEPIX_CLIENT_ID=seu_client_id
 LIVEPIX_CLIENT_SECRET=seu_client_secret
 DATABASE_URL=stardf_vip.db
 PORT=3000
+STARDF_WEBHOOK_SECRET=um_segredo_aleatorio_forte
 ```
 
 ### 3. Configurar domínio
