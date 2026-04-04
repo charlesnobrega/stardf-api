@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -318,4 +319,137 @@ func (h *Handler) SourceSuggestion(w http.ResponseWriter, r *http.Request) {
 		"message":  "Sugestão enviada com sucesso!",
 		"issueUrl": issueURL,
 	})
+}
+
+// MobileSearch — GET /mobile/search?q=...&type=anime
+// Proxies search to the StarDF-Anime web API configured via STARDF_WEB_URL
+func (h *Handler) MobileSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.checkRateLimit(r) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	mediaType := strings.TrimSpace(r.URL.Query().Get("type"))
+	if query == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q is required"})
+		return
+	}
+	if mediaType == "" {
+		mediaType = "anime"
+	}
+
+	webURL := strings.TrimSpace(os.Getenv("STARDF_WEB_URL"))
+	if webURL == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "STARDF_WEB_URL not configured"})
+		return
+	}
+
+	proxyURL := fmt.Sprintf("%s/api/search?q=%s&type=%s",
+		strings.TrimRight(webURL, "/"),
+		url.QueryEscape(query),
+		url.QueryEscape(mediaType),
+	)
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Get(proxyURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// MobileEpisodes — GET /mobile/episodes?url=...&source=...
+func (h *Handler) MobileEpisodes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.checkRateLimit(r) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+
+	epURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if epURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "url is required"})
+		return
+	}
+
+	webURL := strings.TrimSpace(os.Getenv("STARDF_WEB_URL"))
+	if webURL == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "STARDF_WEB_URL not configured"})
+		return
+	}
+
+	proxyURL := fmt.Sprintf("%s/api/episodes?url=%s&source=%s",
+		strings.TrimRight(webURL, "/"),
+		url.QueryEscape(epURL),
+		url.QueryEscape(source),
+	)
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Get(proxyURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// MobileStream — GET /mobile/stream?url=...&source=...
+func (h *Handler) MobileStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.checkRateLimit(r) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+		return
+	}
+
+	streamURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if streamURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "url is required"})
+		return
+	}
+
+	webURL := strings.TrimSpace(os.Getenv("STARDF_WEB_URL"))
+	if webURL == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "STARDF_WEB_URL not configured"})
+		return
+	}
+
+	proxyURL := fmt.Sprintf("%s/api/stream?url=%s&source=%s",
+		strings.TrimRight(webURL, "/"),
+		url.QueryEscape(streamURL),
+		url.QueryEscape(source),
+	)
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Get(proxyURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }

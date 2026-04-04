@@ -27,6 +27,9 @@ func main() {
 	mux.HandleFunc("/vip/validate", h.VIPValidate)
 	mux.HandleFunc("/webhook/livepix", h.LivePixWebhook)
 	mux.HandleFunc("/suggestions", h.SourceSuggestion)
+	mux.HandleFunc("/mobile/search", h.MobileSearch)
+	mux.HandleFunc("/mobile/episodes", h.MobileEpisodes)
+	mux.HandleFunc("/mobile/stream", h.MobileStream)
 
 	port := os.Getenv("PORT")
 	if port == "" {
