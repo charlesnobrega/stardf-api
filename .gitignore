@@ -1,0 +1,4 @@
+.env
+*.db
+stardf-api
+stardf-api.exe
