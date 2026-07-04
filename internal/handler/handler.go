@@ -120,7 +120,7 @@ func (h *Handler) VIPValidate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AniListID int `json:"anilist_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AniListID == 0 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AniListID <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "anilist_id required"})
 		return
 	}
